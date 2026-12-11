@@ -205,6 +205,8 @@ jobs:
           VERSION=${{ steps.current_tag.outputs.tag }}
           GIT_TOKEN=${{ secrets.ADMIN_TOKEN }}
           GIT_USER=${{ inputs.ADMIN_USER }}
+        secrets: |
+          git_token=${{ secrets.ADMIN_TOKEN }}
         cache-to: type=inline
         tags: |
           ${{ env.IMAGE_REPOSITORY }}:${{ steps.current_tag.outputs.tag }}
@@ -232,6 +234,8 @@ jobs:
           VERSION=${{ steps.current_tag.outputs.tag }}
           GIT_TOKEN=${{ secrets.ADMIN_TOKEN }}
           GIT_USER=${{ inputs.ADMIN_USER }}
+        secrets: |
+          git_token=${{ secrets.ADMIN_TOKEN }}
         cache-to: type=inline
         tags: |
           ${{ env.IMAGE_REPOSITORY }}:latest
@@ -298,6 +302,8 @@ jobs:
     - name: Update Bundle
       env:
         VERSION: ${{ steps.tag_without_v.outputs.VERSION }}
+        # Lets a Makefile tell the certified bundle apart from its ghcr one; others ignore it
+        CERTIFIED_BUNDLE: "true"
       run: make bundle
 
     # Commit back changes
