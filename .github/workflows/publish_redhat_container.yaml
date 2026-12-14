@@ -1,0 +1,120 @@
+name: Red Hat Container Certification
+
+# Copies an already released, UBI based image to Red Hat's registry and submits preflight results.
+on:
+  workflow_call:
+    inputs:
+      SOURCE_IMAGE:
+        description: Released image to copy, e.g. ghcr.io/stakater/foo:v1.2.3
+        required: true
+        type: string
+
+      TAG:
+        description: Tag to publish on Red Hat's registry, e.g. v1.2.3
+        required: true
+        type: string
+
+      COMPONENT_ID:
+        description: Certification component ID (24 hex, without the ospid- prefix)
+        required: true
+        type: string
+
+      PREFLIGHT_VERSION:
+        description: preflight version to use
+        default: "v1.19.0"
+        required: false
+        type: string
+
+    secrets:
+      GHCR_USERNAME:
+        description: "Username to pull the source image"
+        required: true
+
+      GHCR_TOKEN:
+        description: "Token to pull the source image"
+        required: true
+
+      OPERATORHUB_USERNAME:
+        description: "Username to publish image to Red Hat's registry"
+        required: true
+
+      OPERATORHUB_PASSWORD:
+        description: "Password to publish image to Red Hat's registry"
+        required: true
+
+      OPERATORHUB_REPOSITORY:
+        description: "Repository on Red Hat's registry, e.g. redhat-isv-containers/<component id>"
+        required: true
+
+      PYXIS_API_TOKEN:
+        description: "Pyxis API token to submit preflight results"
+        required: true
+
+jobs:
+  publish:
+    name: Publish Container Image to Red Hat
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      SOURCE_IMAGE: ${{ inputs.SOURCE_IMAGE }}
+      TAG: ${{ inputs.TAG }}
+      COMPONENT_ID: ${{ inputs.COMPONENT_ID }}
+      PREFLIGHT_VERSION: ${{ inputs.PREFLIGHT_VERSION }}
+      GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+      OPERATORHUB_USERNAME: ${{ secrets.OPERATORHUB_USERNAME }}
+      OPERATORHUB_PASSWORD: ${{ secrets.OPERATORHUB_PASSWORD }}
+      OPERATORHUB_REPOSITORY: ${{ secrets.OPERATORHUB_REPOSITORY }}
+      PYXIS_API_TOKEN: ${{ secrets.PYXIS_API_TOKEN }}
+
+    steps:
+    # Repos get placeholder secrets until the owner fills them in
+    - name: Check if secrets are set
+      run: |
+        for v in GHCR_USERNAME GHCR_TOKEN OPERATORHUB_USERNAME OPERATORHUB_PASSWORD OPERATORHUB_REPOSITORY PYXIS_API_TOKEN; do
+          if [ -z "${!v}" ] || [ "${!v}" == "PLACEHOLDER-fill-me" ]; then
+            echo "::error::$v is not set"
+            exit 1
+          fi
+        done
+
+    - name: Copy image to Red Hat registry
+      run: |
+        skopeo copy --all --preserve-digests \
+          --src-creds "$GHCR_USERNAME:$GHCR_TOKEN" \
+          --dest-creds "$OPERATORHUB_USERNAME:$OPERATORHUB_PASSWORD" \
+          "docker://$SOURCE_IMAGE" "docker://quay.io/$OPERATORHUB_REPOSITORY:$TAG"
+
+    - name: Write digest to summary
+      run: |
+        DIGEST=$(skopeo inspect --creds "$OPERATORHUB_USERNAME:$OPERATORHUB_PASSWORD" \
+          --format '{{.Digest}}' "docker://quay.io/$OPERATORHUB_REPOSITORY:$TAG")
+        echo "quay.io/$OPERATORHUB_REPOSITORY:$TAG digest: \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Install preflight
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/preflight" \
+          "https://github.com/redhat-openshift-ecosystem/openshift-preflight/releases/download/$PREFLIGHT_VERSION/preflight-linux-amd64"
+        chmod +x "$RUNNER_TEMP/preflight"
+        echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+    - name: Login to Red Hat registry
+      run: echo "$OPERATORHUB_PASSWORD" | docker login quay.io -u "$OPERATORHUB_USERNAME" --password-stdin
+
+    - name: Submit preflight results
+      run: |
+        preflight check container "quay.io/$OPERATORHUB_REPOSITORY:$TAG" --submit \
+          --pyxis-api-token="$PYXIS_API_TOKEN" \
+          --certification-component-id="ospid-$COMPONENT_ID" \
+          --docker-config="$HOME/.docker/config.json"
+
+    # latest needs submitted preflight results, so it goes last
+    - name: Tag latest
+      run: |
+        skopeo copy --all --preserve-digests \
+          --src-creds "$OPERATORHUB_USERNAME:$OPERATORHUB_PASSWORD" \
+          --dest-creds "$OPERATORHUB_USERNAME:$OPERATORHUB_PASSWORD" \
+          "docker://quay.io/$OPERATORHUB_REPOSITORY:$TAG" "docker://quay.io/$OPERATORHUB_REPOSITORY:latest"
