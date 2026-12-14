@@ -57,6 +57,11 @@ on:
         required: true
         type: string
 
+      IMAGE_TAG:
+        description: Image tag to publish. Defaults to the triggering git ref, so set it when the workflow runs on a branch push
+        type: string
+        required: false
+        default: ""
       ENABLE_STAKATER_AB_GIT_AUTH:
         description: "Configure git to use stakater-ab private repos (authenticates with ADMIN_TOKEN)"
         required: false
@@ -161,8 +166,10 @@ jobs:
 
     - name: Get current tag
       id: current_tag
+      env:
+        IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
       run: |
-        echo "tag=${GITHUB_REF#refs/*/}" >> $GITHUB_OUTPUT
+        echo "tag=${IMAGE_TAG:-${GITHUB_REF#refs/*/}}" >> $GITHUB_OUTPUT
 
     - name: Set up QEMU
       uses: docker/setup-qemu-action@v4
