@@ -45,7 +45,35 @@ printf '%s\n' "$@" >"$ARGS_OUT"
 EOF
 chmod +x "$work/args"
 
+# fakebin/sleep records each wait instead of sleeping, so the backoff cap is testable.
+mkdir -p "$work/fakebin"
+cat >"$work/fakebin/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo "$1" >>"$SLEEP_LOG"
+EOF
+chmod +x "$work/fakebin/sleep"
+
+# bash-ec: a make SHELL that runs recipes the way kubebuilder Makefiles do
+# (SHELL = /usr/bin/env bash -o pipefail, .SHELLFLAGS = -ec). Works with any GNU make version.
+cat >"$work/bash-ec" <<'EOF'
+#!/usr/bin/env bash
+exec bash -o pipefail -e "$@"
+EOF
+chmod +x "$work/bash-ec"
+
 runs() { cat "$1" 2>/dev/null || echo 0; }
+
+# check_sleeps <name> <log> <want>: the waits, space-separated.
+check_sleeps() {
+	local got
+	got=$(tr '\n' ' ' <"$2" 2>/dev/null | sed 's/ $//')
+	if [ "$got" = "$3" ]; then
+		echo "ok   $1"
+	else
+		echo "FAIL $1: waits '$got', want '$3'"
+		failures=$((failures + 1))
+	fi
+}
 
 # check <name> <got-exit> <want-exit> <got-runs> <want-runs> [<output-file> <want-substring>]
 # want-exit "nonzero" accepts any failure (make reports a failed recipe as its own exit 2).
@@ -109,8 +137,20 @@ else
 	failures=$((failures + 1))
 fi
 
-# Usage errors exit 2 and run nothing.
-for bad in "x|" "0|" "3|RETRY_DELAY=abc" "3|RETRY_DELAY=0.5" "3|RETRY_DELAY=-1"; do
+# Under bash -e a failed attempt must still be caught and retried, not end the script.
+counter="$work/r-errexit.count" got=0
+RETRY_DELAY=0 bash -e "$retry" 3 "$work/flaky" 1 "$counter" 1 "$blob" >"$work/r-errexit.out" 2>&1 || got=$?
+check "retry.sh retries-under-bash-e" "$got" 0 "$(runs "$counter")" 2 "$work/r-errexit.out" "transient registry error"
+
+# Each wait doubles and is capped at 60s: 40, then 60 (not 80), then 60 (not 160).
+counter="$work/r-cap.count" got=0
+SLEEP_LOG="$work/r-cap.sleeps" PATH="$work/fakebin:$PATH" RETRY_DELAY=40 \
+	bash "$retry" 4 "$work/flaky" 3 "$counter" 1 "$blob" >"$work/r-cap.out" 2>&1 || got=$?
+check "retry.sh backoff-succeeds-after-capped-waits" "$got" 0 "$(runs "$counter")" 4 "$work/r-cap.out" "retrying in 60s"
+check_sleeps "retry.sh backoff-capped-at-60s" "$work/r-cap.sleeps" "40 60 60"
+
+# Usage errors exit 2 and run nothing. "08" is rejected: bash arithmetic would read it as octal.
+for bad in "x|" "0|" "3|RETRY_DELAY=abc" "3|RETRY_DELAY=0.5" "3|RETRY_DELAY=-1" "3|RETRY_DELAY=08"; do
 	attempts=${bad%%|*} env_kv=${bad#*|}
 	counter="$work/usage-$attempts-${env_kv//[^a-z0-9]/_}.count" got=0
 	env RETRY_DELAY=0 ${env_kv:+"$env_kv"} bash "$retry" "$attempts" "$work/flaky" 0 "$counter" 1 x \
@@ -158,8 +198,19 @@ if [ "$(grep -c 'retrying in' "$work/h-missing.out")" != 0 ]; then
 	echo "FAIL helm.mk missing-helm-not-retried: it retried"; failures=$((failures + 1))
 fi
 
-# Bad settings fail before any push.
-for bad in "HELM_PUSH_ATTEMPTS=0" "HELM_PUSH_ATTEMPTS=x" "HELM_PUSH_RETRY_DELAY=0.5" "HELM_PUSH_RETRY_DELAY=-1"; do
+# Under kubebuilder's shell flags (bash -o pipefail -ec) a failed push must still be retried.
+helm_push errexit 3 1 1 "$blob" SHELL="$work/bash-ec"
+check "helm.mk retries-under-shellflags-ec" "$got" 0 "$(runs "$work/h-errexit.count")" 2 "$work/h-errexit.out" "transient registry error"
+helm_push errexit-auth 3 5 1 "$denied" SHELL="$work/bash-ec"
+check "helm.mk auth-error-under-shellflags-ec" "$got" nonzero "$(runs "$work/h-errexit-auth.count")" 1 "$work/h-errexit-auth.out" "not a transient registry error"
+
+# Each wait doubles and is capped at 60s.
+SLEEP_LOG="$work/h-cap.sleeps" PATH="$work/fakebin:$PATH" helm_push cap 4 3 1 "$blob" HELM_PUSH_RETRY_DELAY=40
+check "helm.mk backoff-succeeds-after-capped-waits" "$got" 0 "$(runs "$work/h-cap.count")" 4 "$work/h-cap.out" "retrying in 60s"
+check_sleeps "helm.mk backoff-capped-at-60s" "$work/h-cap.sleeps" "40 60 60"
+
+# Bad settings fail before any push. "08" is rejected: shell arithmetic would read it as octal.
+for bad in "HELM_PUSH_ATTEMPTS=0" "HELM_PUSH_ATTEMPTS=x" "HELM_PUSH_RETRY_DELAY=0.5" "HELM_PUSH_RETRY_DELAY=-1" "HELM_PUSH_RETRY_DELAY=08"; do
 	helm_push "usage-${bad//[^A-Za-z0-9]/_}" 3 0 1 x "$bad"
 	check "helm.mk usage-error $bad" "$got" nonzero "$(runs "$work/h-usage-${bad//[^A-Za-z0-9]/_}.count")" 0 \
 		"$work/h-usage-${bad//[^A-Za-z0-9]/_}.out" "ERROR"

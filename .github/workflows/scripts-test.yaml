@@ -1,0 +1,33 @@
+# Self-test for this repo's shared scripts (not a reusable workflow; callers don't use it).
+# Runs the table tests of .github/scripts/retry.sh and helm.mk's helm-push retry on every change to them.
+name: Scripts test
+
+on:
+  pull_request:
+    paths:
+      - ".github/scripts/**"
+      - ".github/makefiles/helm.mk"
+      - ".github/workflows/scripts-test.yaml"
+  push:
+    branches: [main]
+    paths:
+      - ".github/scripts/**"
+      - ".github/makefiles/helm.mk"
+      - ".github/workflows/scripts-test.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    name: retry.sh and helm.mk retry tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: stakater/actions/checkout@1fbc057eb203531e16a08a12b7c287ca561cf7ad # v0.9.0
+        with:
+          persist-credentials: false
+
+      - name: Run retry tests
+        run: bash .github/scripts/retry_test.sh

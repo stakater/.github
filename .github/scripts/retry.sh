@@ -11,8 +11,12 @@
 # Only a transient error is retried (see is_transient). Anything else (a failed login, a missing
 # token, a bad tag, a command that can't run) fails at once with its own exit code, because a
 # retry cannot fix it. Only wrap pushes with this: retrying a build would hide real failures.
+# A 429 (rate limit) and network errors (connection reset, timeout) are deliberately not retried:
+# a few seconds' wait does not clear a rate limit, and a network error is not the registry race
+# this works around, so a rerun of the job is the right fix for both.
 #
-# RETRY_DELAY (whole seconds, default 5) is the first wait; it doubles after each failed attempt.
+# RETRY_DELAY (whole seconds, default 5, no leading zero) is the first wait; it doubles after each
+# failed attempt, and each wait is capped at 60s. The script also works under `bash -e`.
 #
 # helm.mk carries the same classifier inline (REGISTRY_TRANSIENT_RE), because callers download
 # that makefile on its own. Keep the two patterns identical; retry_test.sh runs one table
@@ -33,7 +37,7 @@ is_transient() {
 
 attempts=${1:-}
 delay=${RETRY_DELAY:-5}
-if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || ! [[ "$delay" =~ ^[0-9]+$ ]] || [ $# -lt 2 ]; then
+if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || ! [[ "$delay" =~ ^(0|[1-9][0-9]*)$ ]] || [ $# -lt 2 ]; then
 	usage
 fi
 shift
@@ -44,8 +48,8 @@ trap 'rm -f "$errf"' EXIT
 n=1
 while true; do
 	# stdout streams live; stderr is captured to classify the failure, then shown.
-	"$@" 2>"$errf"
-	rc=$?
+	rc=0
+	"$@" 2>"$errf" || rc=$?
 	cat "$errf" >&2
 	if [ "$rc" -eq 0 ]; then
 		exit 0
@@ -62,6 +66,7 @@ while true; do
 		echo "retry.sh: '$*' failed $n time(s) with a transient registry error, giving up (exit $rc)" >&2
 		exit "$rc"
 	fi
+	if [ "$delay" -gt 60 ]; then delay=60; fi
 	echo "retry.sh: '$*' hit a transient registry error (exit $rc), attempt $n/$attempts; retrying in ${delay}s" >&2
 	sleep "$delay"
 	delay=$((delay * 2))
