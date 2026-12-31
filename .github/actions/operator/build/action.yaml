@@ -20,12 +20,12 @@ inputs:
     default: catalog
 
   RELEASE_BRANCH:
-    description: Release branch to push changes
+    description: "Unused since the tag step moved to stakater/actions semver-tag (it only ever turned pre-releases off, and none were made). Kept so callers that pass it keep working."
     required: false
     default: main
 
   OPM_VERSION:
-    description: OPM CLI version to use
+    description: "OPM CLI version to use. Must be in stakater/actions setup-opm's checksum table (v1.50.0, v1.74.0)."
     default: "v1.50.0"
     required: false
 
@@ -38,8 +38,8 @@ inputs:
     description: "Optional rolling tag re-pointed at the freshly pushed controller image (e.g. develop, latest). Leave empty to disable."
     required: false
     default: ""
-  
-  CONTAINER_REGISTRY_URL: 
+
+  CONTAINER_REGISTRY_URL:
     description: "Base registry URL"
     required: false
     default: ""
@@ -47,11 +47,10 @@ inputs:
 runs:
   using: "composite"
   steps:
-    - name: Install CLI tools
-      uses: redhat-actions/openshift-tools-installer@v3
+    - name: Install opm
+      uses: stakater/actions/setup-opm@1fbc057eb203531e16a08a12b7c287ca561cf7ad # v0.9.0
       with:
-        source: "github"
-        opm: ${{ inputs.OPM_VERSION }}
+        version: ${{ inputs.OPM_VERSION }}
 
     - name: Build and push controller
       run: make manifests build docker-build docker-push
@@ -64,13 +63,17 @@ runs:
     - name: Re-point rolling tag at controller image
       if: ${{ inputs.LATEST_TAG_NAME != '' }}
       shell: bash
+      env:
+        SOURCE_IMAGE: ${{ inputs.IMAGE_REPOSITORY }}:v${{ inputs.VERSION }}${{ inputs.TAG }}
+        ROLLING_IMAGE: ${{ inputs.IMAGE_REPOSITORY }}:${{ inputs.LATEST_TAG_NAME }}
       run: |
+        set -euo pipefail
         # Tag and push the same locally-built image so the rolling tag shares the
         # exact digest of the versioned tag (no manifest-list re-wrapping).
-        docker tag \
-          ${{ inputs.IMAGE_REPOSITORY }}:v${{ inputs.VERSION }}${{ inputs.TAG }} \
-          ${{ inputs.IMAGE_REPOSITORY }}:${{ inputs.LATEST_TAG_NAME }}
-        docker push ${{ inputs.IMAGE_REPOSITORY }}:${{ inputs.LATEST_TAG_NAME }}
+        docker tag "$SOURCE_IMAGE" "$ROLLING_IMAGE"
+        # GHCR intermittently answers "blob unknown to registry" for a layer it has
+        # just received; retry.sh retries only that kind of error (and a 5xx).
+        bash "${{ github.action_path }}/../../../scripts/retry.sh" 3 docker push "$ROLLING_IMAGE"
 
     - name: Build and push bundle
       run: make bundle bundle-build bundle-push
@@ -78,7 +81,7 @@ runs:
       env:
         VERSION: ${{ inputs.VERSION }}
         GIT_TAG: ${{ inputs.TAG }}
-    
+
     - name: Push to Public registry
       if: ${{ inputs.PUSH_TO_PUBLIC_REGISTRY == 'true' }}
       run: make docker-build docker-push bundle-build bundle-push
@@ -86,8 +89,8 @@ runs:
       env:
         VERSION: ${{ inputs.VERSION }}
         GIT_TAG: ${{ inputs.TAG }}
-        DOCKER_REPO_BASE: ${{ inputs.CONTAINER_REGISTRY_URL }}/public 
-        
+        DOCKER_REPO_BASE: ${{ inputs.CONTAINER_REGISTRY_URL }}/public
+
 
     - name: Render catalog index
       run: make catalog-render
@@ -109,9 +112,8 @@ runs:
     # Only release when no PR tag is used
     - name: Push latest tag
       if: ${{ inputs.TAG == '' && success() && steps.catalog_build.conclusion == 'success' }}
-      uses: anothrNick/github-tag-action@1.75.0
-      env:
-        GITHUB_TOKEN: ${{ env.GITHUB_TOKEN }}
-        WITH_V: true
-        RELEASE_BRANCHES: ${{ inputs.RELEASE_BRANCH }}
-        DEFAULT_BUMP: patch
+      uses: stakater/actions/semver-tag@1fbc057eb203531e16a08a12b7c287ca561cf7ad # v0.9.0
+      with:
+        token: ${{ env.GITHUB_TOKEN }}
+        with-v: true
+        default-bump: patch
