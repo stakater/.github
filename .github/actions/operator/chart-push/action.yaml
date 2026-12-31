@@ -13,8 +13,8 @@ inputs:
   HELM_REGISTRY:
     description: "The chart repository to push the chart"
     required: true
-  
-  CONTAINER_REGISTRY_URL: 
+
+  CONTAINER_REGISTRY_URL:
     description: "Base registry URL"
     required: false
     default: ""
@@ -42,9 +42,9 @@ runs:
   using: "composite"
   steps:
     - name: Set up Helm
-      uses: azure/setup-helm@v5
+      uses: stakater/actions/setup-helm@1fbc057eb203531e16a08a12b7c287ca561cf7ad # v0.9.0
       with:
-        version: v4.3.1
+        version: v4.3.2
 
     - name: Run chart unit tests
       if: ${{ inputs.ENABLE_CHART_TESTS == 'true' }}
@@ -67,15 +67,24 @@ runs:
 
     - name: Set up ORAS
       if: ${{ inputs.LATEST_TAG_NAME != '' }}
-      uses: oras-project/setup-oras@005458ad77f1c8facd38a094e4af2e69e5607ff4 # v2.0.2
+      uses: stakater/actions/setup-oras@1fbc057eb203531e16a08a12b7c287ca561cf7ad # v0.9.0
+      with:
+        version: v1.3.1
 
     - name: Re-point rolling tag at chart
       if: ${{ inputs.LATEST_TAG_NAME != '' }}
       shell: bash
+      env:
+        REPOSITORY_NAME: ${{ github.event.repository.name }}
+        SOURCE_REF_BASE: ${{ inputs.HELM_REGISTRY }}
+        SOURCE_TAG: ${{ inputs.VERSION }}${{ inputs.TAG }}
+        ROLLING_TAG: ${{ inputs.LATEST_TAG_NAME }}
       run: |
+        set -euo pipefail
         # Add the rolling tag to the existing chart manifest so it shares the
         # exact digest of the versioned tag (oras tag does not re-wrap).
-        CHART=$(echo ${{ github.event.repository.name }} | tr '[:upper:]' '[:lower:]')
-        oras tag \
-          ${{ inputs.HELM_REGISTRY }}/$CHART:${{ inputs.VERSION }}${{ inputs.TAG }} \
-          ${{ inputs.LATEST_TAG_NAME }}
+        CHART=$(echo "$REPOSITORY_NAME" | tr '[:upper:]' '[:lower:]')
+        # GHCR intermittently answers "manifest blob unknown" or a 5xx right after a
+        # push; retry.sh retries only that kind of error.
+        bash "${{ github.action_path }}/../../../scripts/retry.sh" 3 \
+          oras tag "$SOURCE_REF_BASE/$CHART:$SOURCE_TAG" "$ROLLING_TAG"
