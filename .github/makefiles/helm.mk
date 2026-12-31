@@ -19,6 +19,32 @@ HELM_UNITTEST_ARGS ?=
 # Projects can override this to run custom scripts
 HELMIFY_POSTPROCESS ?=
 
+# helm push is retried, with a doubling backoff, only on a transient registry error: GHCR
+# intermittently answers "manifest blob unknown" or a 5xx for a chart it has just received, and a
+# rerun of the same push passes. A failed login, a bad reference or a missing chart fails at once.
+# REGISTRY_TRANSIENT_RE is the classifier of .github/scripts/retry.sh, copied because this file is
+# downloaded on its own; keep the two identical (.github/scripts/retry_test.sh tests both).
+HELM_PUSH_ATTEMPTS ?= 3
+HELM_PUSH_RETRY_DELAY ?= 5
+REGISTRY_TRANSIENT_RE := blob unknown|status code 5[0-9][0-9]|HTTP status: 5[0-9][0-9]|(502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out)
+
+define helm_push_with_retry
+@chart="dist/$(HELM_CHART_NAME)-$(CHART_VERSION).tgz"; attempts="$(HELM_PUSH_ATTEMPTS)"; delay="$(HELM_PUSH_RETRY_DELAY)"; \
+	case "$$attempts" in ""|0|*[!0-9]*) echo "ERROR: HELM_PUSH_ATTEMPTS must be a whole number >= 1" >&2; exit 2;; esac; \
+	case "$$delay" in ""|*[!0-9]*) echo "ERROR: HELM_PUSH_RETRY_DELAY must be whole seconds" >&2; exit 2;; esac; \
+	errf=$$(mktemp); trap 'rm -f "$$errf"' EXIT; n=1; \
+	while :; do \
+		$(HELM) push "$$chart" oci://$(HELM_REGISTRY) 2>"$$errf"; rc=$$?; cat "$$errf" >&2; \
+		if [ "$$rc" -eq 0 ]; then exit 0; fi; \
+		if [ "$$rc" -eq 126 ] || [ "$$rc" -eq 127 ] || ! grep -qiE '$(REGISTRY_TRANSIENT_RE)' "$$errf"; then \
+			echo "helm push failed (exit $$rc) with an error that is not a transient registry error; not retrying" >&2; exit "$$rc"; fi; \
+		if [ "$$n" -ge "$$attempts" ]; then \
+			echo "helm push failed $$n time(s) with a transient registry error, giving up (exit $$rc)" >&2; exit "$$rc"; fi; \
+		echo "helm push hit a transient registry error (exit $$rc), attempt $$n/$$attempts; retrying in $${delay}s" >&2; \
+		sleep "$$delay"; delay=$$((delay * 2)); n=$$((n + 1)); \
+	done
+endef
+
 ##@ Required variables check
 .PHONY: check-helm-reqs
 check-helm-reqs:
@@ -113,6 +139,10 @@ helm-release: helm-package check-helm-reqs ## Release Helm chart to OCI registry
 		echo "$(GIT_TOKEN)" | $(HELM) registry login ghcr.io -u $(GIT_USER) --password-stdin; \
 	fi
 	@echo "Pushing chart to oci://$(HELM_REGISTRY)/$(HELM_CHART_NAME):$(CHART_VERSION)"
-	$(HELM) push dist/$(HELM_CHART_NAME)-$(CHART_VERSION).tgz oci://$(HELM_REGISTRY)
+	$(helm_push_with_retry)
 	@echo "✓ Chart released to: oci://$(HELM_REGISTRY)/$(HELM_CHART_NAME):$(CHART_VERSION)"
+
+.PHONY: helm-push
+helm-push: ## Push an already packaged chart (dist/) to the OCI registry, retrying a transient error
+	$(helm_push_with_retry)
 
