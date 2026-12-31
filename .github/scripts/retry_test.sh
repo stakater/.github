@@ -120,6 +120,17 @@ while IFS='|' read -r name attempts fails code msg want_fail want_runs want_out;
 	check "retry.sh $name" "$got" "$want_exit" "$(runs "$counter")" "$want_runs" "$work/r-$name.out" "$want_out"
 done < <(table)
 
+# RETRY_EXTRA_RE adds a caller-specific transient error (the oras tag step's read-after-write 404);
+# without it the same "not found" is not retried (bad-tag-not-retried above).
+counter="$work/r-extra.count" got=0
+RETRY_EXTRA_RE='manifest unknown|: not found' RETRY_DELAY=0 bash "$retry" 3 "$work/flaky" 1 "$counter" 1 "$notag" \
+	>"$work/r-extra.out" 2>&1 || got=$?
+check "retry.sh extra-pattern-retried" "$got" 0 "$(runs "$counter")" 2 "$work/r-extra.out" "transient registry error"
+counter="$work/r-extra-denied.count" got=0
+RETRY_EXTRA_RE='manifest unknown|: not found' RETRY_DELAY=0 bash "$retry" 3 "$work/flaky" 5 "$counter" 1 "$denied" \
+	>"$work/r-extra-denied.out" 2>&1 || got=$?
+check "retry.sh extra-pattern-keeps-auth-fatal" "$got" 1 "$(runs "$counter")" 1 "$work/r-extra-denied.out" "not a transient registry error"
+
 # A missing command exits 127: it can never succeed on a retry.
 got=0
 RETRY_DELAY=0 bash "$retry" 3 "$work/no-such-command" >"$work/missing.out" 2>&1 || got=$?
@@ -217,7 +228,7 @@ for bad in "HELM_PUSH_ATTEMPTS=0" "HELM_PUSH_ATTEMPTS=x" "HELM_PUSH_RETRY_DELAY=
 done
 
 # The two classifiers must stay identical.
-script_re=$(sed -n "s/^[[:space:]]*grep -qiE '\(.*\)' \"\$1\"$/\1/p" "$retry")
+script_re=$(sed -n "s/^[[:space:]]*grep -qiE '\(.*\)' \"\$1\" \&\& return 0$/\1/p" "$retry")
 mk_re=$(sed -n 's/^REGISTRY_TRANSIENT_RE := //p' "$helm_mk")
 if [ -n "$script_re" ] && [ "$script_re" = "$mk_re" ]; then
 	echo "ok   classifiers-identical"

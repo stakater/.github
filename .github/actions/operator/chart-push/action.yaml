@@ -79,12 +79,16 @@ runs:
         SOURCE_REF_BASE: ${{ inputs.HELM_REGISTRY }}
         SOURCE_TAG: ${{ inputs.VERSION }}${{ inputs.TAG }}
         ROLLING_TAG: ${{ inputs.LATEST_TAG_NAME }}
+        # oras resolves the chart the step before has just pushed. A registry that lags on
+        # read-after-write answers 404 (oras: "<ref>: not found", or "manifest unknown"), so
+        # that is retried here too. A genuinely wrong reference costs two retries (5s + 10s).
+        RETRY_EXTRA_RE: "manifest unknown|: not found"
       run: |
         set -euo pipefail
         # Add the rolling tag to the existing chart manifest so it shares the
         # exact digest of the versioned tag (oras tag does not re-wrap).
         CHART=$(echo "$REPOSITORY_NAME" | tr '[:upper:]' '[:lower:]')
-        # GHCR intermittently answers "manifest blob unknown" or a 5xx right after a
-        # push; retry.sh retries only that kind of error.
+        # GHCR intermittently answers "manifest blob unknown", a 404 or a 5xx right after a
+        # push; retry.sh retries only those errors.
         bash "${{ github.action_path }}/../../../scripts/retry.sh" 3 \
           oras tag "$SOURCE_REF_BASE/$CHART:$SOURCE_TAG" "$ROLLING_TAG"
