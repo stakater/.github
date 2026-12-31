@@ -18,6 +18,10 @@
 # RETRY_DELAY (whole seconds, default 5, no leading zero) is the first wait; it doubles after each
 # failed attempt, and each wait is capped at 60s. The script also works under `bash -e`.
 #
+# RETRY_EXTRA_RE (optional, extended regex) adds errors that are transient for one caller's command
+# only, e.g. the 404 of `oras tag` reading a chart the step before has just pushed. It stays out of
+# the shared classifier, so a push never retries a real "not found".
+#
 # helm.mk carries the same classifier inline (REGISTRY_TRANSIENT_RE), because callers download
 # that makefile on its own. Keep the two patterns identical; retry_test.sh runs one table
 # against both.
@@ -32,7 +36,8 @@ usage() {
 # docker ("blob unknown to registry") and helm/oras ("manifest blob unknown") wording; a 5xx is
 # the registry failing, not the request.
 is_transient() {
-	grep -qiE 'blob unknown|status code 5[0-9][0-9]|HTTP status: 5[0-9][0-9]|(502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out)' "$1"
+	grep -qiE 'blob unknown|status code 5[0-9][0-9]|HTTP status: 5[0-9][0-9]|(502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out)' "$1" && return 0
+	[ -n "${RETRY_EXTRA_RE:-}" ] && grep -qiE -- "$RETRY_EXTRA_RE" "$1"
 }
 
 attempts=${1:-}
